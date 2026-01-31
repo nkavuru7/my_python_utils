@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-Rename PDFs in a folder using the first heading (first bold line).
+Rename PDFs in a folder using the first heading.
+Supports digital PDFs (bold line, outline, plain text) and scanned PDFs (OCR).
 New name = immediate folder name + first significant word from heading (e.g., Reports_Python.pdf).
 """
 
@@ -16,6 +17,17 @@ try:
 except ImportError:
     print("Install pypdf: pip install pypdf", file=sys.stderr)
     sys.exit(1)
+
+# Optional: for scanned PDFs (OCR). Install: pip install pymupdf pytesseract Pillow
+# Tesseract OCR must be installed on the system: https://github.com/tesseract-ocr/tesseract
+_OCR_AVAILABLE = False
+try:
+    import fitz  # PyMuPDF
+    from PIL import Image
+    import pytesseract
+    _OCR_AVAILABLE = True
+except ImportError:
+    pass
 
 # Words to skip when picking "the name" (use first word that isn't one of these)
 STOPWORDS = frozenset({"a", "an", "the", "of", "in", "on", "to", "for", "and", "or"})
@@ -110,9 +122,39 @@ def _first_plain_line_from_page(reader: PdfReader) -> str | None:
     return None
 
 
+def _first_heading_from_ocr(pdf_path: Path) -> str | None:
+    """
+    For scanned PDFs: render first page to image and run OCR (Tesseract).
+    Returns the first substantial line of OCR text as the heading.
+    Requires: pymupdf, pytesseract, Pillow; Tesseract OCR installed on system.
+    """
+    if not _OCR_AVAILABLE:
+        return None
+    try:
+        doc = fitz.open(pdf_path)
+        if doc.page_count == 0:
+            doc.close()
+            return None
+        page = doc[0]
+        # 2x zoom (~144 dpi) for better OCR on typical scans
+        mat = fitz.Matrix(2.0, 2.0)
+        pix = page.get_pixmap(matrix=mat, alpha=False)
+        doc.close()
+        # PyMuPDF pixmap: samples are RGB bytes
+        img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+        text = pytesseract.image_to_string(img)
+        for line in text.splitlines():
+            line = line.strip()
+            if line and len(line) < 500:
+                return line
+    except Exception:
+        pass
+    return None
+
+
 def get_pdf_first_heading(pdf_path: Path) -> str | None:
     """
-    Get the first heading: first bold line on page 1, else outline, else first plain line.
+    Get the first heading: digital PDF (bold line, outline, plain line) then OCR for scanned PDFs.
     Does not use metadata title.
     """
     try:
@@ -128,6 +170,10 @@ def get_pdf_first_heading(pdf_path: Path) -> str | None:
             return heading
     except Exception:
         pass
+    # Scanned PDFs: use OCR on first page
+    heading = _first_heading_from_ocr(pdf_path)
+    if heading:
+        return heading
     return None
 
 
