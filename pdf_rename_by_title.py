@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """
-Rename PDFs in a folder using the first heading.
+Rename PDFs in a folder using the first heading (first bold line).
 New name = immediate folder name + first significant word from heading (e.g., Reports_Python.pdf).
 """
 
 import argparse
 import re
 import sys
+from collections import defaultdict
 from pathlib import Path
-from typing import List, Union, Any
+from typing import Any, List, Union
 
 try:
     from pypdf import PdfReader
@@ -42,8 +43,61 @@ def _first_heading_from_outline(reader: PdfReader) -> str | None:
     return first_title(outline)
 
 
-def _first_heading_from_text(reader: PdfReader) -> str | None:
-    """Use first non-empty line of text on the first page as heading."""
+def _is_bold_font(font_dictionary: Any) -> bool:
+    """True if font_dictionary indicates a bold font (e.g. BaseFont contains 'Bold')."""
+    if not font_dictionary:
+        return False
+    base_font = font_dictionary.get("/BaseFont")
+    if base_font is None:
+        return False
+    return "bold" in str(base_font).lower()
+
+
+def _first_bold_line_from_page(reader: PdfReader) -> str | None:
+    """Extract the first line of the first page that is rendered in BOLD."""
+    if not reader.pages:
+        return None
+
+    # Collect (text, is_bold, y) for each fragment via visitor
+    fragments: list[tuple[str, bool, float]] = []
+
+    def visitor(text: str, cm: Any, tm: Any, font_dict: Any, font_size: float) -> None:
+        if text:
+            y = float(tm[5]) if tm and len(tm) >= 6 else 0.0
+            fragments.append((text, _is_bold_font(font_dict), y))
+
+    try:
+        reader.pages[0].extract_text(visitor_text=visitor)
+    except Exception:
+        return None
+
+    if not fragments:
+        return None
+
+    # Group fragments by line (same y, with small tolerance)
+    LINE_Y_TOLERANCE = 2.0
+
+    def y_key(y: float) -> float:
+        return round(y / LINE_Y_TOLERANCE) * LINE_Y_TOLERANCE
+
+    lines: dict[float, list[tuple[str, bool]]] = defaultdict(list)
+    for text, is_bold, y in fragments:
+        lines[y_key(y)].append((text, is_bold))
+
+    # Sort by y descending (PDF y often decreases down the page)
+    for y in sorted(lines.keys(), reverse=True):
+        parts = lines[y]
+        line_text = "".join(t for t, _ in parts).strip()
+        if not line_text or len(line_text) > 500:
+            continue
+        if any(is_bold for _, is_bold in parts):
+            return line_text
+
+    return None
+
+
+def _first_plain_line_from_page(reader: PdfReader) -> str | None:
+    """First non-empty line on first page (fallback when no bold line)."""
     if not reader.pages:
         return None
     text = reader.pages[0].extract_text()
@@ -51,22 +105,25 @@ def _first_heading_from_text(reader: PdfReader) -> str | None:
         return None
     for line in text.splitlines():
         line = line.strip()
-        if line and len(line) < 500:  # skip noise/boilerplate
+        if line and len(line) < 500:
             return line
     return None
 
 
 def get_pdf_first_heading(pdf_path: Path) -> str | None:
     """
-    Get the first heading only: outline/bookmark or first line of text on page 1.
+    Get the first heading: first bold line on page 1, else outline, else first plain line.
     Does not use metadata title.
     """
     try:
         reader = PdfReader(pdf_path)
+        heading = _first_bold_line_from_page(reader)
+        if heading:
+            return heading
         heading = _first_heading_from_outline(reader)
         if heading:
             return heading
-        heading = _first_heading_from_text(reader)
+        heading = _first_plain_line_from_page(reader)
         if heading:
             return heading
     except Exception:
