@@ -125,7 +125,7 @@ def _first_plain_line_from_page(reader: PdfReader) -> str | None:
 def _first_heading_from_ocr(pdf_path: Path) -> str | None:
     """
     For scanned PDFs: render first page to image and run OCR (Tesseract).
-    Returns the first substantial line of OCR text as the heading.
+    Uses layout data to return the *first heading* = top-most substantial line on the page.
     Requires: pymupdf, pytesseract, Pillow; Tesseract OCR installed on system.
     """
     if not _OCR_AVAILABLE:
@@ -142,6 +142,36 @@ def _first_heading_from_ocr(pdf_path: Path) -> str | None:
         doc.close()
         # PyMuPDF pixmap: samples are RGB bytes
         img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+
+        # Use layout data to get first line by position (top of page = first heading)
+        try:
+            from pytesseract import Output
+            data = pytesseract.image_to_data(img, output_type=Output.DICT)
+        except Exception:
+            data = None
+
+        if data and data.get("text"):
+            # Group words by line_num; Tesseract assigns same line_num to words on same line
+            n = len(data["text"])
+            line_words: dict[int, list[tuple[int, str]]] = defaultdict(list)
+            for i in range(n):
+                text = (data["text"][i] or "").strip()
+                if not text:
+                    continue
+                conf = int(data["conf"][i]) if i < len(data["conf"]) else 0
+                if conf >= 0 and conf < 30:  # skip very low confidence
+                    continue
+                top = int(data["top"][i]) if i < len(data["top"]) else 0
+                line_num = int(data["line_num"][i]) if i < len(data["line_num"]) else 0
+                line_words[line_num].append((top, text))
+            if line_words:
+                # Sort lines by top (top of page = first heading)
+                for line_num in sorted(line_words.keys(), key=lambda ln: min(t for t, _ in line_words[ln])):
+                    words = [w for _, w in sorted(line_words[line_num], key=lambda x: x[0])]
+                    line_text = " ".join(words).strip()
+                    if line_text and len(line_text) < 500:
+                        return line_text
+        # Fallback: plain image_to_string, first non-empty line
         text = pytesseract.image_to_string(img)
         for line in text.splitlines():
             line = line.strip()
